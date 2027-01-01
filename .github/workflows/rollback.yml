@@ -1,0 +1,68 @@
+# Emergency Manual Rollback to @previous_champion
+# Converted from `rollback_prod_champion` (`when: manual`) in .gitlab-ci.yml.
+
+name: Rollback Production Champion
+
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "Reason for emergency rollback"
+        required: false
+        default: "Manual rollback from GitHub Actions"
+        type: string
+
+env:
+  PYTHON_VERSION: "3.11"
+  DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+  DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+  # If switching to Service Principal OAuth instead of a PAT, remove DATABRICKS_TOKEN above and uncomment:
+  # DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+  # DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+  # DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
+
+jobs:
+  rollback_prod_champion:
+    name: Rollback Prod Champion to @previous_champion
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Databricks SDK
+        run: pip install --quiet databricks-sdk
+
+      - name: Roll back serving endpoint and @champion alias
+        run: |
+          echo "Rollback initiated by ${{ github.actor }} — reason: ${{ inputs.reason }}"
+          python - <<'EOF'
+          from databricks.sdk import WorkspaceClient
+          from databricks.sdk.service.serving import ServedEntityInput
+
+          w = WorkspaceClient()
+          model = "fraud_prod.default.fraud_transaction_binary_classifier"
+          ep = "fraud_detection_endpoint_pit"
+          prev = w.api_client.do("GET", f"/api/2.1/unity-catalog/models/{model}/aliases/previous_champion")
+          prev_v = str(prev["version"])
+          w.api_client.do(
+              "PUT",
+              f"/api/2.1/unity-catalog/models/{model}/aliases/champion",
+              body={"version_num": int(prev_v)},
+          )
+          w.serving_endpoints.update_config_and_wait(
+              name=ep,
+              served_entities=[
+                  ServedEntityInput(
+                      name=f"champion-rollback-v{prev_v}",
+                      entity_name=model,
+                      entity_version=prev_v,
+                      workload_size="Small",
+                      scale_to_zero_enabled=True,
+                  )
+              ],
+          )
+          print(f"Rolled back {ep} -> {model}@champion v{prev_v}")
+          EOF
