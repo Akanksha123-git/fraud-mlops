@@ -34,14 +34,14 @@ targets:
     variables:
       catalog_name: ${var.dev_catalog}
     workspace:
-      root_path: /Workspace/Shared/fraud_mlops_bundle/${bundle.target}
+      root_path: ~/.bundle/${bundle.name}/${bundle.target}
 
   staging:
     mode: development
     variables:
       catalog_name: ${var.staging_catalog}
     workspace:
-      root_path: /Workspace/Shared/fraud_mlops_bundle/${bundle.target}
+      root_path: ~/.bundle/${bundle.name}/${bundle.target}
 
   prod:
     mode: production
