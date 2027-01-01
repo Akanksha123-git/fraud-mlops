@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.pytest_cache/
+.venv/
+venv/
+.cache/
+
+# Test & build reports
+junit-report.xml
+.databricks/
+
+# Secrets & local env files (never commit!)
+.env
+.env.*
+*.pem
+*.key
+
+# Workspace/editor metadata
+.assistant/
+.db_internal/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
