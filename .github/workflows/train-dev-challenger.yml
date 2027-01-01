@@ -1,0 +1,47 @@
+# Manual trigger for Dev Challenger Training & A/B Shadow Gate (Job 2)
+# Replaces the `when: manual` rule on the `dev` branch from .gitlab-ci.yml.
+
+name: Train Dev Challenger (Manual)
+
+on:
+  workflow_dispatch:
+
+env:
+  PYTHON_VERSION: "3.11"
+  DEV_TRAIN_AB_JOB_NAME: "Fraud MLOps - 2. Challenger Train & Shadow Gate"
+  DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+  DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+  # If switching to Service Principal OAuth instead of a PAT, remove DATABRICKS_TOKEN above and uncomment:
+  # DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+  # DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+  # DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
+
+jobs:
+  train_challenger_and_ab_gate_dev:
+    name: Train Challenger & A/B Gate (Dev)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Databricks SDK
+        run: pip install --quiet databricks-sdk
+
+      - name: Run Job 2 (Challenger Train & Shadow Gate)
+        run: |
+          python - <<'EOF'
+          import os
+          from databricks.sdk import WorkspaceClient
+
+          short_sha = os.environ["GITHUB_SHA"][:7]
+          w = WorkspaceClient()
+          jobs = list(w.jobs.list(name=os.environ["DEV_TRAIN_AB_JOB_NAME"]))
+          assert jobs, "Job 2 not found — run 21_setup_cicd_and_monitoring_jobs first"
+          run = w.jobs.run_now_and_wait(
+              job_id=jobs[0].job_id,
+              job_parameters={"config_version": f"git-{short_sha}"},
+          )
+          print("Job 2 finished:", run.state)
+          EOF
