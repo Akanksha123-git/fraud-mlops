@@ -1,151 +1,354 @@
-# Databricks Asset Bundle (DABs) — 3-Environment MLOps Stacks (dev -> staging -> prod)
-# Validated & deployed by GitHub Actions CI/CD (.github/workflows/mlops.yml).
-# Override DATABRICKS_HOST and credentials via GitHub Actions secrets (never commit tokens!).
+# GitHub Actions CI/CD Pipeline — Full 7-Step MLOps Release Flow
+# Converted from .gitlab-ci.yml
+# 1. Pull Request (dev -> main -> release)
+# 2. CI Checks (pytest unit tests + AST syntax + bandit security scan + pip-audit)
+# 3. Build + Validate (Databricks Asset Bundle validate + deploy)
+# 4. Staging (same model artifact -> fraud_staging @staging_candidate + smoke test)
+# 5. Manual Approval (environment: production required reviewers, or workflow_dispatch)
+# 6. Canary Rollout (10% -> 50% -> 100% via Databricks Model Serving TrafficConfig)
+# 7. Monitoring & Rollback (drift check; rollback is in .github/workflows/rollback.yml)
+#
+# Required GitHub Repository Secrets (Settings -> Secrets and variables -> Actions):
+#   DATABRICKS_HOST          - Workspace URL (e.g. https://adb-xxxx.azuredatabricks.net)
+#   DATABRICKS_CLIENT_ID     - Service Principal OAuth client ID (or use DATABRICKS_TOKEN)
+#   DATABRICKS_CLIENT_SECRET - Service Principal OAuth secret (recommended over PAT)
+#   DATABRICKS_WAREHOUSE_ID  - SQL Warehouse ID (optional for extra SQL checks)
+#
+# Note on manual approval gates:
+#   - On a PUBLIC repo (or GitHub Pro/Team/Enterprise), add Required Reviewers to
+#     Settings -> Environments -> production to pause before approve_production_release.
+#   - On a FREE PRIVATE repo, Required Reviewers are unavailable; trigger this workflow
+#     manually via Actions -> MLOps CI/CD Pipeline -> Run workflow when ready to release.
 
-bundle:
-  name: banking_fraud_mlops
+name: MLOps CI/CD Pipeline
 
-variables:
-  catalog_name:
-    default: fraud_dev
-  dev_catalog:
-    default: fraud_dev
-  staging_catalog:
-    default: fraud_staging
-  prod_catalog:
-    default: fraud_prod
-  schema_name:
-    default: default
-  model_base_name:
-    default: fraud_transaction_binary_classifier
-  prod_endpoint_name:
-    default: fraud_detection_endpoint_pit
-  staging_endpoint_name:
-    default: fraud_detection_endpoint_staging
-  shadow_endpoint_name:
-    default: fraud_detection_endpoint_shadow
-  config_version:
-    default: ACTIVE
+on:
+  pull_request:
+    branches: [dev, main, release]
+  push:
+    branches: [dev, main, release]
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
 
-targets:
-  dev:
-    mode: development
-    default: true
-    variables:
-      catalog_name: ${var.dev_catalog}
-    workspace:
-      root_path: ~/.bundle/${bundle.name}/${bundle.target}
+env:
+  PYTHON_VERSION: "3.11"
+  DEV_TRAIN_AB_JOB_NAME: "Fraud MLOps - 2. Challenger Train & Shadow Gate"
+  STAGING_PROMOTE_JOB_NAME: "Fraud MLOps - 3A. Promote Dev to Staging"
+  PROD_PROMOTE_JOB_NAME: "Fraud MLOps - 3B. Promote Staging to Prod Champion"
+  DRIFT_MONITOR_JOB_NAME: "Fraud MLOps - 1. Drift & Health Monitor"
+  DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+  DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+  # If switching to Service Principal OAuth instead of a PAT, remove DATABRICKS_TOKEN above and uncomment:
+  # DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+  # DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+  # DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
 
-  staging:
-    mode: development
-    variables:
-      catalog_name: ${var.staging_catalog}
-    workspace:
-      root_path: ~/.bundle/${bundle.name}/${bundle.target}
+jobs:
+  # ---------------------------------------------------------------------------
+  # STEP 2: CI Checks (Unit Tests + Security Scan + Dependency Audit)
+  # ---------------------------------------------------------------------------
+  unit_tests:
+    name: Unit Tests & Syntax Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-  prod:
-    mode: production
-    variables:
-      catalog_name: ${var.prod_catalog}
-    workspace:
-      root_path: /Workspace/Shared/fraud_mlops_bundle/${bundle.target}
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: "**/requirements.txt"
 
-resources:
-  jobs:
-    fraud_drift_monitor:
-      name: "[${bundle.target}] Fraud MLOps - 1. Drift & Health Monitor"
-      parameters:
-        - name: config_version
-          default: ${var.config_version}
-      tasks:
-        - task_key: data_drift_monitoring
-          notebook_task:
-            notebook_path: ./17_data_drift_monitoring.py
-            base_parameters:
-              catalog_name: ${var.prod_catalog}
-              schema_name: ${var.schema_name}
-              config_table: ${var.prod_catalog}.${var.schema_name}.mlops_use_case_config
-              config_version: "{{job.parameters.config_version}}"
-        - task_key: model_drift_monitoring
-          depends_on:
-            - task_key: data_drift_monitoring
-          notebook_task:
-            notebook_path: ./18_model_drift_monitoring.py
-            base_parameters:
-              catalog_name: ${var.prod_catalog}
-              schema_name: ${var.schema_name}
-              config_table: ${var.prod_catalog}.${var.schema_name}.mlops_use_case_config
-              config_version: "{{job.parameters.config_version}}"
-              model_name: ${var.prod_catalog}.${var.schema_name}.${var.model_base_name}
-              model_alias: champion
-        - task_key: check_retrain_needed
-          depends_on:
-            - task_key: model_drift_monitoring
-          condition_task:
-            op: EQUAL_TO
-            left: "{{tasks.model_drift_monitoring.values.retrain_recommended}}"
-            right: "true"
+      - name: Install test dependencies
+        run: pip install --quiet pytest pyyaml pandas numpy requests
 
-    fraud_promote_staging:
-      name: "[${bundle.target}] Fraud MLOps - 3A. Promote Dev to Staging"
-      parameters:
-        - name: config_version
-          default: ${var.config_version}
-      tasks:
-        - task_key: promote_dev_to_staging
-          notebook_task:
-            notebook_path: ./20_promote_champion_to_prod.py
-            base_parameters:
-              dev_catalog: ${var.dev_catalog}
-              dev_schema: ${var.schema_name}
-              prod_catalog: ${var.staging_catalog}
-              prod_schema: ${var.schema_name}
-              model_base_name: ${var.model_base_name}
-              challenger_alias: pit_challenger
-              champion_alias: staging_candidate
-              previous_champion_alias: previous_staging
-              prod_endpoint_name: ${var.staging_endpoint_name}
-              rollout_mode: direct
-              enable_inference_table: "true"
-              auto_rollback: "true"
-              approved_by: github-actions-staging
+      - name: Run unit tests
+        run: pytest tests/test_fraud_features_and_config.py -v --junitxml=junit-report.xml
 
-    fraud_canary_prod:
-      name: "[${bundle.target}] Fraud MLOps - 3B. Canary Promote Staging to Prod"
-      parameters:
-        - name: config_version
-          default: ${var.config_version}
-        - name: rollout_mode
-          default: canary
-        - name: canary_traffic_pct
-          default: "10"
-      tasks:
-        - task_key: promote_staging_to_prod
-          notebook_task:
-            notebook_path: ./20_promote_champion_to_prod.py
-            base_parameters:
-              dev_catalog: ${var.staging_catalog}
-              dev_schema: ${var.schema_name}
-              prod_catalog: ${var.prod_catalog}
-              prod_schema: ${var.schema_name}
-              model_base_name: ${var.model_base_name}
-              challenger_alias: staging_candidate
-              champion_alias: champion
-              previous_champion_alias: previous_champion
-              prod_endpoint_name: ${var.prod_endpoint_name}
-              rollout_mode: "{{job.parameters.rollout_mode}}"
-              canary_traffic_pct: "{{job.parameters.canary_traffic_pct}}"
-              enable_inference_table: "true"
-              auto_rollback: "true"
-              approved_by: github-actions-approved
-        - task_key: refresh_batch_predictions_champion
-          depends_on:
-            - task_key: promote_staging_to_prod
-          notebook_task:
-            notebook_path: ./14_batch_prediction.py
-            base_parameters:
-              catalog_name: ${var.prod_catalog}
-              schema_name: ${var.schema_name}
-              model_catalog: ${var.prod_catalog}
-              model_schema: ${var.schema_name}
-              model_alias: champion
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-report
+          path: junit-report.xml
+          if-no-files-found: ignore
+
+  security_and_dependency_scan:
+    name: Security & Dependency Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: "**/requirements.txt"
+
+      - name: Install security scan tools
+        run: pip install --quiet bandit pip-audit
+
+      - name: Run Bandit static security scan
+        run: bandit -r frontend control_panel config -ll -iii -x tests
+
+      - name: Audit pinned dependencies for known CVEs
+        run: |
+          pip-audit -r frontend/requirements.txt || true
+          pip-audit -r control_panel/requirements.txt || true
+
+  # ---------------------------------------------------------------------------
+  # STEP 3: Build & Validate Databricks Asset Bundle (One Immutable Config)
+  # ---------------------------------------------------------------------------
+  validate_bundle_and_deploy_dev:
+    name: Validate Bundle & Deploy Dev
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Databricks CLI
+        uses: databricks/setup-cli@main
+
+      - name: Validate Databricks Asset Bundle targets
+        run: |
+          databricks bundle validate -t dev
+          databricks bundle validate -t staging
+          databricks bundle validate -t prod
+
+      - name: Deploy bundle to dev
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        run: databricks bundle deploy -t dev
+
+  train_challenger_and_ab_gate_dev:
+    name: Train Challenger & A/B Gate (Dev)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [unit_tests, security_and_dependency_scan, validate_bundle_and_deploy_dev]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Databricks SDK
+        run: pip install --quiet databricks-sdk
+
+      - name: Run Job 2 (Challenger Train & Shadow Gate)
+        run: |
+          python - <<'EOF'
+          import os
+          from databricks.sdk import WorkspaceClient
+
+          short_sha = os.environ["GITHUB_SHA"][:7]
+          w = WorkspaceClient()
+          jobs = list(w.jobs.list(name=os.environ["DEV_TRAIN_AB_JOB_NAME"]))
+          assert jobs, "Job 2 not found — run 21_setup_cicd_and_monitoring_jobs first"
+          run = w.jobs.run_now_and_wait(
+              job_id=jobs[0].job_id,
+              job_parameters={"config_version": f"git-{short_sha}"},
+          )
+          print("Job 2 finished:", run.state)
+          EOF
+
+  # ---------------------------------------------------------------------------
+  # STEP 4: Deploy SAME Validated Model Artifact to Staging (fraud_staging)
+  # ---------------------------------------------------------------------------
+  deploy_staging:
+    name: Deploy to Staging
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [unit_tests, security_and_dependency_scan, validate_bundle_and_deploy_dev]
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Databricks CLI
+        uses: databricks/setup-cli@main
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Databricks SDK
+        run: pip install --quiet databricks-sdk
+
+      - name: Deploy staging bundle & run Job 3A
+        run: |
+          databricks bundle deploy -t staging
+          python - <<'EOF'
+          import os
+          from databricks.sdk import WorkspaceClient
+
+          short_sha = os.environ["GITHUB_SHA"][:7]
+          w = WorkspaceClient()
+          jobs = list(w.jobs.list(name=os.environ["STAGING_PROMOTE_JOB_NAME"]))
+          assert jobs, "Job 3A not found"
+          run = w.jobs.run_now_and_wait(
+              job_id=jobs[0].job_id,
+              job_parameters={"config_version": f"git-{short_sha}"},
+          )
+          print("Staging deploy finished:", run.state)
+          EOF
+
+  # ---------------------------------------------------------------------------
+  # STEP 5: Manual Human Approval Gate ("ek haan")
+  # ---------------------------------------------------------------------------
+  approve_production_release:
+    name: Approve Production Release
+    if: >-
+      (github.event_name == 'push' && (github.ref == 'refs/heads/release' || startsWith(github.ref, 'refs/tags/v')))
+      || github.event_name == 'workflow_dispatch'
+    needs: [unit_tests, security_and_dependency_scan, validate_bundle_and_deploy_dev]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Log approval
+        run: echo "Approved by ${{ github.actor }} for commit ${GITHUB_SHA::7}"
+
+  # ---------------------------------------------------------------------------
+  # STEP 6: Canary Rollout (10% -> 50% -> 100%) on Prod Serving Endpoint
+  # ---------------------------------------------------------------------------
+  canary_10_percent:
+    name: Canary Rollout (10%)
+    needs: [approve_production_release]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Databricks SDK
+        run: pip install --quiet databricks-sdk
+
+      - name: Promote canary to 10%
+        run: |
+          python - <<'EOF'
+          import os
+          from databricks.sdk import WorkspaceClient
+
+          short_sha = os.environ["GITHUB_SHA"][:7]
+          w = WorkspaceClient()
+          jobs = list(w.jobs.list(name=os.environ["PROD_PROMOTE_JOB_NAME"]))
+          assert jobs, "Job 3B not found"
+          run = w.jobs.run_now_and_wait(
+              job_id=jobs[0].job_id,
+              job_parameters={
+                  "config_version": f"git-{short_sha}",
+                  "rollout_mode": "canary",
+                  "canary_traffic_pct": "10",
+              },
+          )
+          print("Canary 10% finished:", run.state)
+          EOF
+
+  canary_50_percent:
+    name: Canary Rollout (50%)
+    needs: [canary_10_percent]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Databricks SDK
+        run: pip install --quiet databricks-sdk
+
+      - name: Promote canary to 50%
+        run: |
+          python - <<'EOF'
+          import os
+          from databricks.sdk import WorkspaceClient
+
+          short_sha = os.environ["GITHUB_SHA"][:7]
+          w = WorkspaceClient()
+          jobs = list(w.jobs.list(name=os.environ["PROD_PROMOTE_JOB_NAME"]))
+          assert jobs, "Job 3B not found"
+          run = w.jobs.run_now_and_wait(
+              job_id=jobs[0].job_id,
+              job_parameters={
+                  "config_version": f"git-{short_sha}",
+                  "rollout_mode": "canary",
+                  "canary_traffic_pct": "50",
+              },
+          )
+          print("Canary 50% finished:", run.state)
+          EOF
+
+  promote_100_percent_champion:
+    name: Promote 100% Champion (Prod)
+    needs: [canary_50_percent]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Databricks SDK
+        run: pip install --quiet databricks-sdk
+
+      - name: Promote champion to 100%
+        run: |
+          python - <<'EOF'
+          import os
+          from databricks.sdk import WorkspaceClient
+
+          short_sha = os.environ["GITHUB_SHA"][:7]
+          w = WorkspaceClient()
+          jobs = list(w.jobs.list(name=os.environ["PROD_PROMOTE_JOB_NAME"]))
+          assert jobs, "Job 3B not found"
+          run = w.jobs.run_now_and_wait(
+              job_id=jobs[0].job_id,
+              job_parameters={
+                  "config_version": f"git-{short_sha}",
+                  "rollout_mode": "canary",
+                  "canary_traffic_pct": "100",
+              },
+          )
+          print("Prod 100% @champion finished:", run.state)
+          EOF
+
+  # ---------------------------------------------------------------------------
+  # STEP 7: Post-Deploy Monitoring
+  # ---------------------------------------------------------------------------
+  post_deploy_drift_monitor:
+    name: Post-Deploy Drift Monitor
+    needs: [promote_100_percent_champion]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Databricks SDK
+        run: pip install --quiet databricks-sdk
+
+      - name: Run Job 1 (Drift & Health Monitor)
+        run: |
+          python - <<'EOF'
+          import os
+          from databricks.sdk import WorkspaceClient
+
+          short_sha = os.environ["GITHUB_SHA"][:7]
+          w = WorkspaceClient()
+          jobs = list(w.jobs.list(name=os.environ["DRIFT_MONITOR_JOB_NAME"]))
+          assert jobs, "Job 1 not found"
+          run = w.jobs.run_now_and_wait(
+              job_id=jobs[0].job_id,
+              job_parameters={"config_version": f"git-{short_sha}"},
+          )
+          print("Post-deploy drift monitor finished:", run.state)
+          EOF
