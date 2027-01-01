@@ -6,6 +6,8 @@ bundle:
   name: banking_fraud_mlops
 
 variables:
+  catalog_name:
+    default: fraud_dev
   dev_catalog:
     default: fraud_dev
   staging_catalog:
