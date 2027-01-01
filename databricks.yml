@@ -1,0 +1,149 @@
+# Databricks Asset Bundle (DABs) — 3-Environment MLOps Stacks (dev -> staging -> prod)
+# Validated & deployed by GitHub Actions CI/CD (.github/workflows/mlops.yml).
+# Override DATABRICKS_HOST and credentials via GitHub Actions secrets (never commit tokens!).
+
+bundle:
+  name: banking_fraud_mlops
+
+variables:
+  dev_catalog:
+    default: fraud_dev
+  staging_catalog:
+    default: fraud_staging
+  prod_catalog:
+    default: fraud_prod
+  schema_name:
+    default: default
+  model_base_name:
+    default: fraud_transaction_binary_classifier
+  prod_endpoint_name:
+    default: fraud_detection_endpoint_pit
+  staging_endpoint_name:
+    default: fraud_detection_endpoint_staging
+  shadow_endpoint_name:
+    default: fraud_detection_endpoint_shadow
+  config_version:
+    default: ACTIVE
+
+targets:
+  dev:
+    mode: development
+    default: true
+    variables:
+      catalog_name: ${var.dev_catalog}
+    workspace:
+      root_path: /Workspace/Shared/fraud_mlops_bundle/${bundle.target}
+
+  staging:
+    mode: development
+    variables:
+      catalog_name: ${var.staging_catalog}
+    workspace:
+      root_path: /Workspace/Shared/fraud_mlops_bundle/${bundle.target}
+
+  prod:
+    mode: production
+    variables:
+      catalog_name: ${var.prod_catalog}
+    workspace:
+      root_path: /Workspace/Shared/fraud_mlops_bundle/${bundle.target}
+
+resources:
+  jobs:
+    fraud_drift_monitor:
+      name: "[${bundle.target}] Fraud MLOps - 1. Drift & Health Monitor"
+      parameters:
+        - name: config_version
+          default: ${var.config_version}
+      tasks:
+        - task_key: data_drift_monitoring
+          notebook_task:
+            notebook_path: ./17_data_drift_monitoring.py
+            base_parameters:
+              catalog_name: ${var.prod_catalog}
+              schema_name: ${var.schema_name}
+              config_table: ${var.prod_catalog}.${var.schema_name}.mlops_use_case_config
+              config_version: "{{job.parameters.config_version}}"
+        - task_key: model_drift_monitoring
+          depends_on:
+            - task_key: data_drift_monitoring
+          notebook_task:
+            notebook_path: ./18_model_drift_monitoring.py
+            base_parameters:
+              catalog_name: ${var.prod_catalog}
+              schema_name: ${var.schema_name}
+              config_table: ${var.prod_catalog}.${var.schema_name}.mlops_use_case_config
+              config_version: "{{job.parameters.config_version}}"
+              model_name: ${var.prod_catalog}.${var.schema_name}.${var.model_base_name}
+              model_alias: champion
+        - task_key: check_retrain_needed
+          depends_on:
+            - task_key: model_drift_monitoring
+          condition_task:
+            op: EQUAL_TO
+            left: "{{tasks.model_drift_monitoring.values.retrain_recommended}}"
+            right: "true"
+
+    fraud_promote_staging:
+      name: "[${bundle.target}] Fraud MLOps - 3A. Promote Dev to Staging"
+      parameters:
+        - name: config_version
+          default: ${var.config_version}
+      tasks:
+        - task_key: promote_dev_to_staging
+          notebook_task:
+            notebook_path: ./20_promote_champion_to_prod.py
+            base_parameters:
+              dev_catalog: ${var.dev_catalog}
+              dev_schema: ${var.schema_name}
+              prod_catalog: ${var.staging_catalog}
+              prod_schema: ${var.schema_name}
+              model_base_name: ${var.model_base_name}
+              challenger_alias: pit_challenger
+              champion_alias: staging_candidate
+              previous_champion_alias: previous_staging
+              prod_endpoint_name: ${var.staging_endpoint_name}
+              rollout_mode: direct
+              enable_inference_table: "true"
+              auto_rollback: "true"
+              approved_by: github-actions-staging
+
+    fraud_canary_prod:
+      name: "[${bundle.target}] Fraud MLOps - 3B. Canary Promote Staging to Prod"
+      parameters:
+        - name: config_version
+          default: ${var.config_version}
+        - name: rollout_mode
+          default: canary
+        - name: canary_traffic_pct
+          default: "10"
+      tasks:
+        - task_key: promote_staging_to_prod
+          notebook_task:
+            notebook_path: ./20_promote_champion_to_prod.py
+            base_parameters:
+              dev_catalog: ${var.staging_catalog}
+              dev_schema: ${var.schema_name}
+              prod_catalog: ${var.prod_catalog}
+              prod_schema: ${var.schema_name}
+              model_base_name: ${var.model_base_name}
+              challenger_alias: staging_candidate
+              champion_alias: champion
+              previous_champion_alias: previous_champion
+              prod_endpoint_name: ${var.prod_endpoint_name}
+              rollout_mode: "{{job.parameters.rollout_mode}}"
+              canary_traffic_pct: "{{job.parameters.canary_traffic_pct}}"
+              enable_inference_table: "true"
+              auto_rollback: "true"
+              approved_by: github-actions-approved
+        - task_key: refresh_batch_predictions_champion
+          depends_on:
+            - task_key: promote_staging_to_prod
+          notebook_task:
+            notebook_path: ./14_batch_prediction.py
+            base_parameters:
+              catalog_name: ${var.prod_catalog}
+              schema_name: ${var.schema_name}
+              model_catalog: ${var.prod_catalog}
+              model_schema: ${var.schema_name}
+              model_alias: champion

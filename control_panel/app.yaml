@@ -1,0 +1,26 @@
+command:
+  - streamlit
+  - run
+  - app.py
+env:
+  - name: MLOPS_CATALOG
+    value: fraud_prod
+  - name: MLOPS_SCHEMA
+    value: default
+  - name: MLOPS_CONFIG_VOLUME
+    value: mlops_config
+  - name: DATABRICKS_WAREHOUSE_ID
+    valueFrom: sql-warehouse
+  - name: AGENT_MODEL
+    value: system.ai.llama-4-maverick
+  # UI theme (dark navy + agentic purple / electric blue)
+  - name: STREAMLIT_THEME_BASE
+    value: dark
+  - name: STREAMLIT_THEME_PRIMARY_COLOR
+    value: "#8b5cf6"
+  - name: STREAMLIT_THEME_BACKGROUND_COLOR
+    value: "#071225"
+  - name: STREAMLIT_THEME_SECONDARY_BACKGROUND_COLOR
+    value: "#0f2142"
+  - name: STREAMLIT_THEME_TEXT_COLOR
+    value: "#e6edf7"

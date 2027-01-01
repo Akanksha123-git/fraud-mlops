@@ -1,0 +1,60 @@
+command:
+  - streamlit
+  - run
+  - app.py
+env:
+  - name: SERVING_ENDPOINT_NAME
+    value: fraud_detection_endpoint_pit
+  - name: SHADOW_ENDPOINT_NAME
+    value: ""
+  - name: ACTIVE_MODEL_ALIAS
+    value: champion
+  - name: SEND_COUNT_OVERRIDES
+    value: "false"
+  - name: ONLINE_TABLE
+    value: workspace.default.transactions_fraud_detection_online_features
+  - name: OFFLINE_TABLE
+    value: workspace.default.transactions_fraud_detection_offline_features
+  - name: RAW_TXN_TABLE
+    value: workspace.default.raw_transactions
+  - name: DATABRICKS_WAREHOUSE_ID
+    valueFrom: sql-warehouse
+  - name: PREDICTIONS_TABLE
+    value: workspace.default.real_time_fraud_predictions
+  # Stage 1-3 Rule Engine & Risk Intelligence tables
+  - name: RULE_CONFIG_TABLE
+    value: workspace.default.fraud_rule_config
+  - name: RULE_RESULTS_TABLE
+    value: workspace.default.fraud_rule_results
+  - name: VELOCITY_TABLE
+    value: workspace.default.customer_velocity_features
+  - name: BENEFICIARY_RISK_TABLE
+    value: workspace.default.beneficiary_risk_profiles
+  - name: DEVICE_RISK_TABLE
+    value: workspace.default.device_risk_profiles
+  - name: IP_RISK_TABLE
+    value: workspace.default.ip_risk_profiles
+  - name: CASE_DISPOSITIONS_TABLE
+    value: workspace.default.fraud_case_dispositions
+  - name: BRONZE_VOLUME_PATH
+    value: /Volumes/workspace/default/x/india_banking_fraud_realistic_5000.csv
+  - name: BATCH_VOLUME_PATH
+    value: /Volumes/workspace/default/x/india_banking_fraud_realistic_5000.csv
+  # Fraud Copilot agent (Unity Gateway model service + Lakebase sessions/memory in schema fraud_agent)
+  - name: AGENT_MODEL
+    value: system.ai.llama-4-maverick
+  - name: LAKEBASE_ENDPOINT
+    value: projects/fraud-detection-online-store/branches/production/endpoints/primary
+  - name: LAKEBASE_DB
+    value: workspace
+  # UI theme (dark navy + electric blue)
+  - name: STREAMLIT_THEME_BASE
+    value: dark
+  - name: STREAMLIT_THEME_PRIMARY_COLOR
+    value: "#3b82f6"
+  - name: STREAMLIT_THEME_BACKGROUND_COLOR
+    value: "#071225"
+  - name: STREAMLIT_THEME_SECONDARY_BACKGROUND_COLOR
+    value: "#0f2142"
+  - name: STREAMLIT_THEME_TEXT_COLOR
+    value: "#e6edf7"

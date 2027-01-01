@@ -1,0 +1,107 @@
+# Metadata-Driven Use-Case Configuration (Replaces Git YAML)
+# Stored in Unity Catalog Volume + versioned in Delta table `mlops_use_case_config`.
+# Any edit validated & saved in the MLOps Control Panel App creates a new `config_version` hash.
+
+use_case:
+  name: banking_fraud_detection
+  display_name: "Real-Time Indian Banking Fraud Detection"
+  owner: "fraud-mlops-team"
+  timezone: "Asia/Kolkata"
+  description: "49-feature schema + FR001-FR015 weighted rules + PIT RandomForest + Lakebase online store."
+
+environments:
+  dev_catalog: fraud_dev
+  dev_schema: default
+  staging_catalog: fraud_staging
+  staging_schema: default
+  prod_catalog: fraud_prod
+  prod_schema: default
+  model_base_name: fraud_transaction_binary_classifier
+  challenger_alias: pit_challenger
+  staging_alias: staging_candidate
+  champion_alias: champion
+  previous_champion_alias: previous_champion
+  prod_endpoint_name: fraud_detection_endpoint_pit
+  staging_endpoint_name: fraud_detection_endpoint_staging
+  shadow_endpoint_name: fraud_detection_endpoint_shadow
+  lakebase_online_store: fraud-detection-online-store
+  sql_warehouse_id: "4f4896ff1b50df39"
+  notebook_dir: "/Workspace/Users/akanksha.mhase@hoonartek.com"
+  frontend_dir: "/Workspace/Users/akanksha.mhase@hoonartek.com/frontend"
+
+data_and_labels:
+  bronze_table: transactions_bronze
+  silver_table: transactions_silver
+  raw_transactions_table: raw_transactions
+  offline_feature_table: transactions_fraud_detection_offline_features
+  customer_feature_table: transactions_fraud_detection_customer_features
+  pit_feature_table: customer_rolling_features_pit
+  rt_predictions_table: real_time_fraud_predictions
+  batch_predictions_table: fraud_batch_predictions
+  feedback_dispositions_table: fraud_case_dispositions
+  target_column: is_fraud
+  feedback_label_column: feedback_label
+  primary_key: transaction_id
+  timestamp_column: transaction_timestamp
+  include_feedback_in_retrain: true
+  min_feedback_rows_for_eval: 20
+
+training:
+  algorithm: RandomForestClassifier
+  split_type: time_based
+  test_fraction: 0.20
+  random_state: 42
+  hyperparameters:
+    n_estimators: 200
+    max_depth: 14
+    min_samples_split: 8
+    min_samples_leaf: 3
+    max_features: sqrt
+    class_weight: balanced
+
+drift_thresholds:
+  baseline_fraction: 0.80
+  psi_warn: 0.10
+  psi_crit: 0.20
+  js_warn: 0.10
+  js_crit: 0.20
+  min_critical_features_for_retrain: 3
+  score_psi_warn: 0.10
+  score_psi_crit: 0.20
+  pr_auc_drop_threshold: 0.05
+  recall_drop_threshold: 0.05
+
+ab_gates:
+  mode: canary_with_shadow_check
+  canary_stages: [10, 50, 100]
+  max_smoke_latency_ms: 15000
+  min_pr_auc_gain: 0.005
+  max_precision_drop: 0.01
+  max_latency_ratio: 1.25
+  max_error_rate: 0.005
+  min_shadow_samples: 20
+  require_shadow_logs: false
+  allow_bootstrap_champion: true
+
+schedules:
+  drift_monitor_cron: "0 0 6 * * ?"
+  drift_monitor_timezone: "Asia/Kolkata"
+  enable_inference_table: true
+
+jobs:
+  drift_monitor_job_name: "Fraud MLOps - 1. Drift & Health Monitor"
+  challenger_train_ab_job_name: "Fraud MLOps - 2. Challenger Train & Shadow Gate"
+  staging_promotion_job_name: "Fraud MLOps - 3A. Promote Dev to Staging"
+  prod_promotion_job_name: "Fraud MLOps - 3B. Promote Staging to Prod Champion"
+
+governance:
+  require_human_approval: true
+  auto_promote: false
+  auto_rollback: true
+  allowed_agent_actions:
+    - RUN_DRIFT_CHECK
+    - RETRAIN_CHALLENGER
+    - PROMOTE_TO_STAGING
+    - PROMOTE_CHALLENGER
+    - ROLLBACK_CHAMPION
+    - UPDATE_CONFIG_THRESHOLD
